@@ -410,243 +410,57 @@ def test_pytz_timezone_serializing():
         tz.serialize()
 
 
-def _tzid_only_event(tzid, start):
-    return (
-        "BEGIN:VCALENDAR\r\n"
-        "VERSION:2.0\r\n"
-        "PRODID:test\r\n"
-        "BEGIN:VEVENT\r\n"
-        "UID:test\r\n"
-        "DTSTAMP:20260101T000000Z\r\n"
-        f"DTSTART;TZID={tzid}:{start}\r\n"
-        "END:VEVENT\r\n"
-        "END:VCALENDAR\r\n"
-    )
-
-
-def _stored_vtimezone_tzinfo(serialized):
-    """
-    Return the tzinfo of the serialized VTIMEZONE only.
-
-    Reading the whole calendar back could resolve the TZID through the
-    process-wide TZID registry instead of the stored VTIMEZONE.
-    """
-    start = serialized.index("BEGIN:VTIMEZONE")
-    end = serialized.index("END:VTIMEZONE") + len("END:VTIMEZONE")
-    return vobject.icalendar.TimezoneComponent.gettzinfo(vobject.readOne(serialized[start:end]))
-
-
-@pytest.mark.parametrize(
-    "tzid, start, offset_hours",
-    [
-        # before 2000: 1995 US rules, DST from April 2 to October 29
-        ("America/Chicago", "19950715T120000", -5),
-        # 2000-2006 rules also give -6 here; the extended range must not break it
-        ("America/Chicago", "19951030T120000", -6),
-        # southern hemisphere: daylight time already in effect on January 1
-        ("Australia/Sydney", "19900301T120000", 11),
-        ("Australia/Sydney", "19900601T120000", 10),
-        # inside the default range, unchanged
-        ("America/Chicago", "20260715T120000", -5),
-        ("America/Chicago", "20261201T120000", -6),
-        # Israel, last Friday of March: the 2027 onset ends a bounded rule
-        ("Asia/Jerusalem", "20270326T120000", 3),
-        # after 2030: rules are generated through the event's year
-        ("Asia/Jerusalem", "20310401T120000", 3),
-        # unchanged after 2030 where the last rule still holds
-        ("America/Chicago", "20350715T120000", -5),
-        # after 2037: the last rule stays open-ended, DST is not dropped
-        ("America/Chicago", "20500715T120000", -5),
-        ("America/Chicago", "20501201T120000", -6),
-    ],
-)
-def test_generated_vtimezone_covers_event_year(tzid, start, offset_hours):
-    """
-    A VTIMEZONE generated for a TZID without one covers the event's year.
-    """
-    serialized = vobject.readOne(_tzid_only_event(tzid, start)).serialize()
-    tzinfo = _stored_vtimezone_tzinfo(serialized)
-    naive = datetime.datetime.strptime(start, "%Y%m%dT%H%M%S")
-    assert naive.replace(tzinfo=tzinfo).utcoffset() == datetime.timedelta(hours=offset_hours)
-
-
-def test_generated_vtimezone_default_range_output_unchanged():
-    """
-    Events inside 2001-2030 get the same VTIMEZONE as before.
-    """
-    serialized = vobject.readOne(_tzid_only_event("America/Chicago", "20260715T120000")).serialize()
-    default = vobject.icalendar.TimezoneComponent(tzinfo=vobject.icalendar.getTzid("America/Chicago")).serialize()
-    assert default in serialized
-
-
-def test_vtimezone_years():
-    years = vobject.icalendar.vtimezoneYears
-    assert years([]) == (2000, 2030)
-    assert years([2001, 2030]) == (2000, 2030)
-    assert years([2000]) == (1999, 2030)
-    assert years([1995, 2026]) == (1994, 2030)
-    assert years([2035]) == (2000, 2035)
-    assert years([2050]) == (2000, 2037)
-    assert years([1]) == (1900, 2030)
-
-
-def test_datetime_years():
-    years = vobject.icalendar.datetimeYears
-    utc = datetime.timezone.utc
-    assert years(datetime.datetime(1995, 7, 15, 12)) == [1995]
-    assert not years(datetime.date(1995, 7, 15))
-    assert not years("19950715T120000")
-    assert years([datetime.datetime(1995, 1, 1), datetime.datetime(2050, 1, 1)]) == [1995, 2050]
-    assert years([(datetime.datetime(1990, 1, 1, tzinfo=utc), datetime.timedelta(hours=1))]) == [1990]
-
-
-# Israel 2024-2027: DST starts on the last Friday of March at 02:00 local
-# time. 2027-03-26 02:00 at +02:00 is 2027-03-26 00:00 UTC, the UNTIL below.
-until_east_of_utc = (
+# A VTIMEZONE holding only a TZID, as written by OneCalendar
+# (PRODID:-//Codespark//OneCalendar//EN).  RFC 5545 requires a STANDARD or
+# DAYLIGHT observance, but such calendars should still be readable.
+VTIMEZONE_WITHOUT_OBSERVANCES = (
+    "BEGIN:VCALENDAR\r\n"
+    "VERSION:2.0\r\n"
+    "PRODID:-//Codespark//OneCalendar//EN\r\n"
     "BEGIN:VTIMEZONE\r\n"
-    "TZID:Test/UntilEast\r\n"
-    "BEGIN:STANDARD\r\n"
-    "DTSTART:20231027T020000\r\n"
-    "RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\r\n"
-    "TZOFFSETFROM:+0300\r\n"
-    "TZOFFSETTO:+0200\r\n"
-    "END:STANDARD\r\n"
-    "BEGIN:DAYLIGHT\r\n"
-    "DTSTART:20240329T020000\r\n"
-    "RRULE:FREQ=YEARLY;BYDAY=-1FR;BYMONTH=3;UNTIL=20270326T000000Z\r\n"
-    "TZOFFSETFROM:+0200\r\n"
-    "TZOFFSETTO:+0300\r\n"
-    "END:DAYLIGHT\r\n"
+    "TZID:Europe/Amsterdam\r\n"
     "END:VTIMEZONE\r\n"
-)
-
-# US 1987-2006: DST ends on the last Sunday of October at 02:00 local time.
-# 2006-10-29 02:00 at -05:00 is 2006-10-29 07:00 UTC, the UNTIL below.
-until_west_of_utc = (
-    "BEGIN:VTIMEZONE\r\n"
-    "TZID:Test/UntilWest\r\n"
-    "BEGIN:STANDARD\r\n"
-    "DTSTART:19871025T020000\r\n"
-    "RRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10;UNTIL=20061029T070000Z\r\n"
-    "TZOFFSETFROM:-0500\r\n"
-    "TZOFFSETTO:-0600\r\n"
-    "END:STANDARD\r\n"
-    "BEGIN:DAYLIGHT\r\n"
-    "DTSTART:19870405T020000\r\n"
-    "RRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=4;UNTIL=20060402T080000Z\r\n"
-    "TZOFFSETFROM:-0600\r\n"
-    "TZOFFSETTO:-0500\r\n"
-    "END:DAYLIGHT\r\n"
-    "END:VTIMEZONE\r\n"
+    "BEGIN:VEVENT\r\n"
+    "SUMMARY:Busy\r\n"
+    "CLASS:CONFIDENTIAL\r\n"
+    "DTSTART;TZID=Europe/Amsterdam:20261207T130000\r\n"
+    "DTEND;TZID=Europe/Amsterdam:20261207T140000\r\n"
+    "UID:c068bdf8-a88f-47f0-89bd-afaa3ccf3af1\r\n"
+    "END:VEVENT\r\n"
+    "END:VCALENDAR\r\n"
 )
 
 
-@pytest.mark.parametrize(
-    "vtimezone, local, offset_hours",
-    [
-        # the final onset, exactly at UNTIL, is kept
-        (until_east_of_utc, datetime.datetime(2027, 3, 26, 12), 3),
-        (until_east_of_utc, datetime.datetime(2026, 3, 27, 12), 3),
-        (until_east_of_utc, datetime.datetime(2027, 3, 25, 12), 2),
-        (until_west_of_utc, datetime.datetime(2006, 10, 28, 12), -5),
-        (until_west_of_utc, datetime.datetime(2006, 10, 30, 12), -6),
-    ],
-)
-def test_vtimezone_utc_until_keeps_final_onset(vtimezone, local, offset_hours):
+def test_vtimezone_without_observances():
+    """A VTIMEZONE with only a TZID doesn't make the calendar unparseable."""
+    cal = vobject.readOne(VTIMEZONE_WITHOUT_OBSERVANCES)
+    assert cal.vtimezone.tzinfo is None
+    assert cal.vevent.summary.value == "Busy"
+
+
+def test_vtimezone_without_observances_tzid_lookup():
+    """The TZID of a VTIMEZONE without observances is resolved by name."""
+    cal = vobject.readOne(VTIMEZONE_WITHOUT_OBSERVANCES)
+    utc = dateutil.tz.tzutc()
+    assert cal.vevent.dtstart.value.astimezone(utc) == datetime.datetime(2026, 12, 7, 12, 0, tzinfo=utc)
+    assert cal.vevent.dtend.value.astimezone(utc) == datetime.datetime(2026, 12, 7, 13, 0, tzinfo=utc)
+
+
+def test_vtimezone_without_observances_serialize():
     """
-    A UTC UNTIL equal to a rule's final onset keeps that onset (RFC 5545).
+    Serializing still fails validation, since RFC 5545 requires an
+    observance; validate=False writes the VTIMEZONE back unchanged.
     """
-    tzinfo = vobject.icalendar.TimezoneComponent.gettzinfo(vobject.readOne(vtimezone))
-    assert local.replace(tzinfo=tzinfo).utcoffset() == datetime.timedelta(hours=offset_hours)
+    cal = vobject.readOne(VTIMEZONE_WITHOUT_OBSERVANCES)
+    with pytest.raises(vobject.base.ValidateError, match="STANDARD or a DAYLIGHT"):
+        cal.serialize()
+    assert "BEGIN:VTIMEZONE\r\nTZID:Europe/Amsterdam\r\nEND:VTIMEZONE\r\n" in cal.serialize(validate=False)
 
 
-@pytest.mark.parametrize(
-    "rule, offsetfrom, expected",
-    [
-        ("FREQ=YEARLY;UNTIL=20270326T000000Z", "+0200", "FREQ=YEARLY;UNTIL=20270326T020000"),
-        ("UNTIL=20270325T203000Z;FREQ=YEARLY", "+0530", "UNTIL=20270326T020000;FREQ=YEARLY"),
-        ("FREQ=YEARLY;until=20270326T000000z", "+013045", "FREQ=YEARLY;until=20270326T013045"),
-        # unchanged: west of UTC or zero offset, no UTC UNTIL, a DATE UNTIL,
-        # a local UNTIL, a bad offset, an overflow
-        ("FREQ=YEARLY;UNTIL=20061029T070000Z", "-0500", "FREQ=YEARLY;UNTIL=20061029T070000Z"),
-        ("FREQ=YEARLY;UNTIL=20061029T070000Z", "+0000", "FREQ=YEARLY;UNTIL=20061029T070000Z"),
-        ("FREQ=YEARLY;BYMONTH=3", "+0200", "FREQ=YEARLY;BYMONTH=3"),
-        ("FREQ=YEARLY;UNTIL=20270326", "+0200", "FREQ=YEARLY;UNTIL=20270326"),
-        ("FREQ=YEARLY;UNTIL=20270326T000000", "+0200", "FREQ=YEARLY;UNTIL=20270326T000000"),
-        ("FREQ=YEARLY;UNTIL=20270326T000000Z", "bad", "FREQ=YEARLY;UNTIL=20270326T000000Z"),
-        ("FREQ=YEARLY;UNTIL=99991231T235959Z", "+0100", "FREQ=YEARLY;UNTIL=99991231T235959Z"),
-    ],
-)
-def test_local_until(rule, offsetfrom, expected):
-    assert vobject.icalendar.localUntil(rule, offsetfrom) == expected
-
-
-def _dateutil_accepts_rrule_parameters():
-    try:
-        dateutil.rrule.rrulestr("RRULE;X-TEST=yes:FREQ=YEARLY;COUNT=1", dtstart=datetime.datetime(2000, 1, 1))
-    except ValueError:
-        return False
-    return True
-
-
-@pytest.mark.skipif(
-    not _dateutil_accepts_rrule_parameters(),
-    reason="this dateutil rejects any RRULE parameter, with or without the rewrite",
-)
-def test_vtimezone_rrule_parameter_is_kept():
-    """
-    An observance RRULE with a parameter still parses when UNTIL is rewritten.
-    """
-    vtimezone = until_east_of_utc.replace("RRULE:FREQ=YEARLY;BYDAY=-1FR", "RRULE;X-TEST=yes:FREQ=YEARLY;BYDAY=-1FR")
-    component = vobject.readOne(vtimezone)
-    tzinfo = vobject.icalendar.TimezoneComponent.gettzinfo(component)
-    assert datetime.datetime(2027, 3, 26, 12, tzinfo=tzinfo).utcoffset() == datetime.timedelta(hours=3)
-    assert component.daylight.rrule.params == {"X-TEST": ["yes"]}
-
-
-def test_vtimezone_west_of_utc_local_until_unchanged():
-    """
-    West of UTC, an UNTIL written as local time with Z reads as before.
-    """
-    vtimezone = until_west_of_utc.replace("UNTIL=20061029T070000Z", "UNTIL=20061029T020000Z")
-    tzinfo = vobject.icalendar.TimezoneComponent.gettzinfo(vobject.readOne(vtimezone))
-    assert datetime.datetime(2006, 10, 30, 12, tzinfo=tzinfo).utcoffset() == datetime.timedelta(hours=-6)
-
-
-@pytest.mark.parametrize(
-    "tzid, start",
-    [
-        # before the 1900 floor
-        ("America/Chicago", "00010601T120000"),
-        ("Europe/Berlin", "00020601T120000"),
-        # early history that breaks settzinfo's assumptions with pytz
-        ("America/Bahia", "19100715T120000"),
-        ("Asia/Kuala_Lumpur", "19330715T120000"),
-    ],
-)
-def test_generated_vtimezone_early_dates_serialize(tzid, start):
-    """
-    Early dates still serialize, with a VTIMEZONE for the TZID.
-    """
-    serialized = vobject.readOne(_tzid_only_event(tzid, start)).serialize()
-    assert f"TZID:{tzid}" in serialized
-
-
-def test_generated_vtimezone_falls_back_to_default_range(monkeypatch):
-    """
-    If settzinfo fails for the extended range, the default range is used.
-    """
-    original = vobject.icalendar.TimezoneComponent.settzinfo
-
-    def settzinfo(self, tzinfo, start=2000, end=2030):
-        if (start, end) != (2000, 2030):
-            raise OverflowError("date value out of range")
-        return original(self, tzinfo, start, end)
-
-    monkeypatch.setattr(vobject.icalendar.TimezoneComponent, "settzinfo", settzinfo)
-    serialized = vobject.readOne(_tzid_only_event("America/Chicago", "19950715T120000")).serialize()
-    default = vobject.icalendar.TimezoneComponent(tzinfo=vobject.icalendar.getTzid("America/Chicago")).serialize()
-    assert default in serialized
+def test_vtimezone_without_observances_validate():
+    """Parsing with validate=True rejects a VTIMEZONE without observances."""
+    with pytest.raises(vobject.base.ValidateError, match="STANDARD or a DAYLIGHT"):
+        vobject.readOne(VTIMEZONE_WITHOUT_OBSERVANCES, validate=True)
 
 
 def test_free_busy():
@@ -972,6 +786,190 @@ def test_recurrence_rdate_bad_explicit_period_value():
     )
     with pytest.raises(vobject.base.ParseError):
         vobject.readOne(raw)
+
+
+# --- RDATE / EXDATE serialization and validation (MultiDateBehavior) -------
+
+MULTIDATE_HEAD = (
+    "BEGIN:VCALENDAR\r\n"
+    "VERSION:2.0\r\n"
+    "PRODID:test\r\n"
+    "BEGIN:VEVENT\r\n"
+    "UID:test\r\n"
+    "DTSTART:20000101T090000Z\r\n"
+    "DTSTAMP:20000101T000000Z\r\n"
+)
+MULTIDATE_TAIL = "END:VEVENT\r\nEND:VCALENDAR\r\n"
+NEW_YORK = zoneinfo.ZoneInfo("America/New_York")
+UTC = vobject.icalendar.utc
+HOUR = datetime.timedelta(hours=1)
+
+
+def multidate_calendar(name, value, value_param=None):
+    """Return a calendar with one event that has a name property set to value."""
+    cal = vobject.iCalendar()
+    event = cal.add("vevent")
+    event.add("uid").value = "test"
+    event.add("dtstart").value = datetime.datetime(2000, 1, 1, 9, tzinfo=UTC)
+    line = event.add(name)
+    line.value = value
+    if value_param is not None:
+        line.value_param = value_param
+    return cal
+
+
+def property_lines(serialized, name):
+    """Return the unfolded lines of serialized for property name."""
+    return [line for line in serialized.replace("\r\n ", "").splitlines() if re.match(f"{name}[;:]", line)]
+
+
+def test_serialize_exdate_implicit_datetime_value():
+    cal = vobject.readOne(MULTIDATE_HEAD + "EXDATE:20000104T090000Z,20000105T090000Z\r\n" + MULTIDATE_TAIL)
+    assert property_lines(cal.serialize(), "EXDATE") == ["EXDATE:20000104T090000Z,20000105T090000Z"]
+
+
+def test_serialize_exdate_explicit_datetime_value_kept():
+    cal = vobject.readOne(MULTIDATE_HEAD + "EXDATE;VALUE=DATE-TIME:20000104T090000Z\r\n" + MULTIDATE_TAIL)
+    assert property_lines(cal.serialize(), "EXDATE") == ["EXDATE;VALUE=DATE-TIME:20000104T090000Z"]
+
+
+def test_serialize_floating_and_utc_datetimes():
+    """Floating and UTC date-times can share a line: neither needs a TZID."""
+    raw = MULTIDATE_HEAD + "EXDATE:20000104T090000Z,20000105T090000\r\n" + MULTIDATE_TAIL
+    cal = vobject.readOne(raw)
+    assert property_lines(cal.serialize(), "EXDATE") == ["EXDATE:20000104T090000Z,20000105T090000"]
+
+
+@pytest.mark.parametrize(
+    "period, expected",
+    [
+        ((datetime.datetime(2000, 1, 4, 9, tzinfo=UTC), HOUR), "RDATE;VALUE=PERIOD:20000104T090000Z/PT1H"),
+        (
+            (datetime.datetime(2000, 1, 4, 9, tzinfo=UTC), datetime.datetime(2000, 1, 4, 10, tzinfo=UTC)),
+            "RDATE;VALUE=PERIOD:20000104T090000Z/20000104T100000Z",
+        ),
+    ],
+)
+def test_serialize_rdate_periods_without_value_param(period, expected):
+    cal = multidate_calendar("rdate", [period])
+    assert property_lines(cal.serialize(), "RDATE") == [expected]
+
+
+def test_serialize_parsed_exdate_with_value_replaced_by_dates():
+    cal = vobject.readOne(MULTIDATE_HEAD + "EXDATE:20000104T090000Z\r\n" + MULTIDATE_TAIL)
+    cal.vevent.exdate.value = [datetime.date(2000, 1, 4)]
+    assert property_lines(cal.serialize(), "EXDATE") == ["EXDATE;VALUE=DATE:20000104"]
+
+
+def test_serialize_stale_value_param_replaced():
+    """VALUE follows the values, not a leftover parameter."""
+    cal = multidate_calendar("exdate", [datetime.datetime(2000, 1, 4, 9, tzinfo=UTC)], value_param="DATE")
+    assert property_lines(cal.serialize(), "EXDATE") == ["EXDATE:20000104T090000Z"]
+
+
+def test_serialize_rdate_period_keeps_timezone():
+    start = datetime.datetime(2000, 1, 4, 9, tzinfo=NEW_YORK)
+    cal = multidate_calendar("rdate", [(start, start + HOUR)], value_param="PERIOD")
+    assert property_lines(cal.serialize(), "RDATE") == [
+        "RDATE;TZID=America/New_York;VALUE=PERIOD:20000104T090000/20000104T100000"
+    ]
+
+
+def test_serialize_mixed_timezones_use_first_timezone():
+    """Values are converted to the first value's timezone, keeping their instants."""
+    values = [datetime.datetime(2000, 1, 4, 9, tzinfo=NEW_YORK), datetime.datetime(2000, 1, 5, 9, tzinfo=UTC)]
+    cal = multidate_calendar("exdate", values)
+    assert property_lines(cal.serialize(), "EXDATE") == ["EXDATE;TZID=America/New_York:20000104T090000,20000105T040000"]
+
+
+def test_serialize_mixed_timezones_first_utc():
+    values = [datetime.datetime(2000, 1, 4, 9, tzinfo=UTC), datetime.datetime(2000, 1, 5, 9, tzinfo=NEW_YORK)]
+    cal = multidate_calendar("exdate", values)
+    assert property_lines(cal.serialize(), "EXDATE") == ["EXDATE:20000104T090000Z,20000105T140000Z"]
+
+
+@pytest.mark.parametrize("validate", [True, False])
+@pytest.mark.parametrize(
+    "value, message",
+    [
+        ([datetime.date(2000, 1, 4), datetime.datetime(2000, 1, 5, 9, tzinfo=UTC)], "same type"),
+        (
+            [datetime.datetime(2000, 1, 4, 9, tzinfo=UTC), (datetime.datetime(2000, 1, 5, 9, tzinfo=UTC), HOUR)],
+            "same type",
+        ),
+        ([datetime.datetime(2000, 1, 4, 9), datetime.datetime(2000, 1, 5, 9, tzinfo=NEW_YORK)], "floating"),
+        ([(datetime.datetime(2000, 1, 4, 9), datetime.datetime(2000, 1, 4, 10, tzinfo=NEW_YORK))], "floating"),
+        (["20000104T090000Z"], "must be dates"),
+    ],
+)
+def test_serialize_unwritable_values_always_raise(value, message, validate):
+    """These can't be written correctly, so they fail with or without validation."""
+    cal = multidate_calendar("rdate", value)
+    expected = vobject.base.ValidateError if validate else vobject.base.NativeError
+    with pytest.raises(expected, match=message):
+        cal.serialize(validate=validate)
+
+
+@pytest.mark.parametrize("name", ["rdate", "exdate"])
+def test_serialize_empty_value(name):
+    cal = multidate_calendar(name, [])
+    with pytest.raises(vobject.base.ValidateError, match="at least one value"):
+        cal.serialize()
+    assert property_lines(cal.serialize(validate=False), name.upper()) == [f"{name.upper()}:"]
+
+
+def test_serialize_exdate_period():
+    cal = multidate_calendar("exdate", [(datetime.datetime(2000, 1, 4, 9, tzinfo=UTC), HOUR)])
+    with pytest.raises(vobject.base.ValidateError, match="can't be periods"):
+        cal.serialize()
+    assert property_lines(cal.serialize(validate=False), "EXDATE") == ["EXDATE;VALUE=PERIOD:20000104T090000Z/PT1H"]
+
+
+@pytest.mark.parametrize(
+    "line, message",
+    [
+        ("EXDATE:", "at least one value"),
+        ("RDATE:", "at least one value"),
+        ("EXDATE;VALUE=PERIOD:20000104T090000Z/PT1H", "can't be periods"),
+        ("EXDATE;VALUE=period:20000104T090000Z/PT1H", "can't be periods"),
+    ],
+)
+def test_parse_multidate_validation(line, message):
+    """Parsing is lenient by default, and strict with validate=True."""
+    raw = MULTIDATE_HEAD + line + "\r\n" + MULTIDATE_TAIL
+    vobject.readOne(raw)
+    with pytest.raises(vobject.base.ValidateError, match=message):
+        vobject.readOne(raw, validate=True)
+
+
+def test_parse_valid_multidates_with_validation():
+    lines = "RDATE;VALUE=PERIOD:20000104T090000Z/PT1H\r\nEXDATE;VALUE=DATE:20000105\r\n"
+    cal = vobject.readOne(MULTIDATE_HEAD + lines + MULTIDATE_TAIL, validate=True)
+    assert cal.vevent.rdate.value == [(datetime.datetime(2000, 1, 4, 9, tzinfo=UTC), HOUR)]
+
+
+@pytest.mark.parametrize(
+    "name, value, expected_tzids",
+    [
+        ("exdate", [datetime.datetime(2000, 1, 4, 9, tzinfo=NEW_YORK)], ["America/New_York"]),
+        ("rdate", [(datetime.datetime(2000, 1, 4, 9, tzinfo=NEW_YORK), HOUR)], ["America/New_York"]),
+        (
+            "exdate",
+            [
+                datetime.datetime(2000, 1, 4, 9, tzinfo=NEW_YORK),
+                datetime.datetime(2000, 1, 5, 9, tzinfo=zoneinfo.ZoneInfo("Europe/Paris")),
+            ],
+            ["America/New_York"],
+        ),
+        ("exdate", [datetime.datetime(2000, 1, 4, 9, tzinfo=UTC)], []),
+    ],
+)
+def test_serialize_multidate_adds_vtimezone(name, value, expected_tzids):
+    """A VTIMEZONE is added for the timezone each RDATE or EXDATE is written in, and no others."""
+    serialized = multidate_calendar(name, value).serialize()
+    assert property_lines(serialized, "TZID") == [f"TZID:{tzid}" for tzid in expected_tzids]
+    for tzid in expected_tzids:
+        assert f"{name.upper()};TZID={tzid}" in serialized
 
 
 def test_issue50():

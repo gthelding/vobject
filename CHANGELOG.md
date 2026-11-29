@@ -1,6 +1,56 @@
 Python vObject Release Notes
 ============================
 
+vobject 1.0.0 (unreleased)
+--
+* Supports CPython 3.10 or later.
+  * Drops support for Python 2.7 and Python 3.9 and earlier
+* Fix RDATE and EXDATE serialization.
+  * `VALUE` is set from the native values' type, so periods built in code no
+    longer need `VALUE=PERIOD`, and stale `VALUE` parameters are replaced.
+  * Periods keep their timezone, and date-times in different timezones
+    are converted to the first value's timezone instead of being written
+    with the wrong time.
+  * A VTIMEZONE is now added for the timezone of RDATE and EXDATE values
+    set in code.
+  * Mixed value types, or floating date-times mixed with ones in a
+    timezone other than UTC, raise `NativeError` (or `ValidateError` when
+    validating).
+  * `serialize()`, which validates by default, now rejects empty RDATE or
+    EXDATE properties and periods in EXDATE; use `validate=False` to write
+    them anyway.  `readOne(..., validate=True)` rejects them when parsing.
+
+vobject 0.9.10 released
+--
+29 November 2026
+
+To install, use `pip install vobject`.
+_dateutil_, _pytz_ and _six_ are required.
+Python 2.7 or higher is required.
+
+* Security: limit the nesting of BEGIN/END blocks (default 100,
+  set with `readComponents(..., max_nesting=N)`), so deeply nested input
+  raises `ParseError` rather than crashing.
+* Support RDATE values with `VALUE=PERIOD`, including expanding them in
+  `getrruleset()` (#130).
+* Use the `key` of `zoneinfo` timezones as the TZID, rather than the
+  ambiguous abbreviation (e.g. IST) (#117).
+* Allow a VTIMEZONE with no STANDARD or DAYLIGHT observances, as written
+  by some clients, rather than failing to parse the whole calendar (#150).
+* Include singleton parameters in `repr()`, `str()`, `prettyPrint()`,
+  attribute access and serialization (#126).
+* Fix parsing of folded quoted-printable lines that serialize to
+  whitespace-only lines (#123).
+* Fix line numbers reported in parse errors, and parse a final line with
+  no line terminator correctly (#142).
+* Fix `NameError` for `newFromBehavior` (#77).
+* Give `TimezoneComponent.prettyPrint()` the same default arguments as
+  the base class (#67).
+* Improve the log message for an unknown timezone (#118).
+* Packaging: fix an import error for `VERSION` in some source builds
+  (#121), include the `*.vcf` test files in the sdist, and rename the
+  license file so it's recognized (#127).
+
 vobject 0.9.9 released
 --
 16 December 2024
